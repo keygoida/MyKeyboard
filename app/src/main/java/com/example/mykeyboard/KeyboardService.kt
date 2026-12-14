@@ -134,7 +134,7 @@ class KeyboardService : InputMethodService() {
         return v
     }
 
-    private fun key(label: String, color: Int, weight: Float, onDown: (() -> Unit)?): TextView {
+    private fun key(label: String, color: Int, weight: Float, onDown: (() -> Unit)? = null): TextView {
         val tv = TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
@@ -164,8 +164,6 @@ class KeyboardService : InputMethodService() {
         return tv
     }
 
-    private fun key(label: String, color: Int, weight: Float, onDown: () -> Unit): TextView =
-        key(label, color, weight, onDown as (() -> Unit)?)
 
     private fun addRow(keys: List<View>) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
