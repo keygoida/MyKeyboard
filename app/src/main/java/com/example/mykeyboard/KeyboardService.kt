@@ -1,16 +1,19 @@
 package com.example.mykeyboard
 
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.HapticFeedbackConstants
 import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -20,8 +23,17 @@ class KeyboardService : InputMethodService() {
 
     private var mode = Mode.RU
     private var shift = false
+    private lateinit var prefs: Prefs
+    private lateinit var outer: FrameLayout
     private lateinit var root: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
+
+    private var cBg = Color.BLACK
+    private var cKey = Color.DKGRAY
+    private var cSpecial = Color.DKGRAY
+    private var cAccent = Color.BLUE
+    private var cText = Color.WHITE
+
     private val repeatRunnable = object : Runnable {
         override fun run() {
             backspace()
@@ -29,41 +41,99 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    private val colorBg = Color.parseColor("#1C1C1E")
-    private val colorKey = Color.parseColor("#3A3A3C")
-    private val colorSpecial = Color.parseColor("#2C2C2E")
-    private val colorAccent = Color.parseColor("#0A84FF")
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (::root.isInitialized) {
+            render()
+            applyNavBar()
+        }
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
+    }
+
+    override fun onDestroy() {
+        prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
+        super.onDestroy()
+    }
+
     override fun onCreateInputView(): View {
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(colorBg)
-            setPadding(dp(3), dp(6), dp(3), dp(6))
-        }
+        outer = FrameLayout(this)
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        outer.addView(
+            root,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
         render()
-        return root
+        applyNavBar()
+        return outer
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         shift = false
+        if (::root.isInitialized) {
+            render()
+            applyNavBar()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
         if (::root.isInitialized) render()
     }
 
+    private fun luminance(c: Int): Double =
+        (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
+
+    private fun applyNavBar() {
+        val w = window?.window ?: return
+        w.navigationBarColor = cBg
+        if (Build.VERSION.SDK_INT >= 26) {
+            val flags = w.decorView.systemUiVisibility
+            val light = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            w.decorView.systemUiVisibility =
+                if (luminance(cBg) > 0.6) flags or light else flags and light.inv()
+        }
+    }
+
     private fun render() {
+        cBg = prefs.color("c_bg")
+        cKey = prefs.color("c_key")
+        cSpecial = prefs.color("c_special")
+        cAccent = prefs.color("c_accent")
+        cText = prefs.color("c_text")
+
+        outer.setBackgroundColor(cBg)
+
+        val screenW = resources.displayMetrics.widthPixels
+        val pct = prefs.widthPct
+        val w = if (pct >= 100) FrameLayout.LayoutParams.MATCH_PARENT else screenW * pct / 100
+        val grav = when (prefs.align) {
+            0 -> Gravity.START
+            2 -> Gravity.END
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+        root.layoutParams = FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, grav)
+        root.setPadding(dp(3), dp(6), dp(3), dp(prefs.bottomPad))
         root.removeAllViews()
 
         when (mode) {
             Mode.RU -> {
-                addRow(numberRow())
+                if (prefs.numberRow) addRow(letters("1234567890"))
                 addRow(letters("йцукенгшщзхъ"))
                 addRow(letters("фывапролджэ"))
                 addRow(listOf(shiftKey()) + letters("ячсмитьбюё") + listOf(backspaceKey()))
             }
             Mode.EN -> {
-                addRow(numberRow())
+                if (prefs.numberRow) addRow(letters("1234567890"))
                 addRow(letters("qwertyuiop"))
                 addRow(letters("asdfghjkl"))
                 addRow(listOf(shiftKey()) + letters("zxcvbnm") + listOf(backspaceKey()))
@@ -76,30 +146,28 @@ class KeyboardService : InputMethodService() {
             }
         }
 
-        val bottom = mutableListOf<Pair<View, Float>>()
-        bottom += key(if (mode == Mode.SYM) "АБВ" else "?123", colorSpecial, 1.5f) {
+        val bottom = mutableListOf<View>()
+        bottom += key(if (mode == Mode.SYM) "АБВ" else "?123", cSpecial, 1.5f) {
             mode = if (mode == Mode.SYM) Mode.RU else Mode.SYM
             shift = false
             render()
-        } to 1.5f
-        bottom += key(if (mode == Mode.EN) "EN" else "RU", colorSpecial, 1.2f) {
+        }
+        bottom += key(if (mode == Mode.EN) "EN" else "RU", cSpecial, 1.2f) {
             mode = if (mode == Mode.RU) Mode.EN else Mode.RU
             shift = false
             render()
-        } to 1.2f
-        bottom += key(",", colorKey, 1f) { type(",") } to 1f
-        bottom += key("пробел", colorKey, 4f) { type(" ") } to 4f
-        bottom += key(".", colorKey, 1f) { type(".") } to 1f
-        bottom += key("⏎", colorAccent, 1.5f) { enter() } to 1.5f
-        addWeightedRow(bottom)
+        }
+        bottom += key(",", cKey, 1f) { type(",") }
+        bottom += key("пробел", cKey, 4f) { type(" ") }
+        bottom += key(".", cKey, 1f) { type(".") }
+        bottom += key("⏎", cAccent, 1.5f) { enter() }
+        addRow(bottom)
     }
-
-    private fun numberRow() = letters("1234567890")
 
     private fun letters(chars: String): List<View> =
         chars.map { c ->
             val label = if (shift && mode != Mode.SYM) c.uppercaseChar().toString() else c.toString()
-            key(label, colorKey, 1f) {
+            key(label, cKey, 1f) {
                 type(label)
                 if (shift && mode != Mode.SYM) {
                     shift = false
@@ -109,18 +177,18 @@ class KeyboardService : InputMethodService() {
         }
 
     private fun shiftKey(): View =
-        key(if (shift) "⬆" else "⇧", if (shift) colorAccent else colorSpecial, 1.4f) {
+        key(if (shift) "⬆" else "⇧", if (shift) cAccent else cSpecial, 1.4f) {
             shift = !shift
             render()
         }
 
     private fun backspaceKey(): View {
-        val v = key("⌫", colorSpecial, 1.4f, null)
+        val v = key("⌫", cSpecial, 1.4f, null)
         v.setOnTouchListener { view, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     view.alpha = 0.6f
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    haptic(view)
                     backspace()
                     handler.postDelayed(repeatRunnable, 400)
                 }
@@ -134,18 +202,23 @@ class KeyboardService : InputMethodService() {
         return v
     }
 
-    private fun key(label: String, color: Int, weight: Float, onDown: (() -> Unit)? = null): TextView {
+    private fun haptic(v: View) {
+        if (prefs.vibrate) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    private fun key(label: String, color: Int, weight: Float, onDown: (() -> Unit)?): TextView {
         val tv = TextView(this).apply {
             text = label
-            setTextColor(Color.WHITE)
-            textSize = if (label.length > 1) 14f else 20f
+            setTextColor(cText)
+            textSize = if (label.length > 1) prefs.textSize * 0.7f else prefs.textSize.toFloat()
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(color)
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = dp(prefs.corner).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), weight).apply {
-                setMargins(dp(3), dp(3), dp(3), dp(3))
+            layoutParams = LinearLayout.LayoutParams(0, dp(prefs.keyHeight), weight).apply {
+                val g = dp(prefs.gap)
+                setMargins(g, g, g, g)
             }
         }
         if (onDown != null) {
@@ -153,7 +226,7 @@ class KeyboardService : InputMethodService() {
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> {
                         v.alpha = 0.6f
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        haptic(v)
                         onDown()
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1f
@@ -164,14 +237,11 @@ class KeyboardService : InputMethodService() {
         return tv
     }
 
-
     private fun addRow(keys: List<View>) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         keys.forEach { row.addView(it) }
         root.addView(row)
     }
-
-    private fun addWeightedRow(items: List<Pair<View, Float>>) = addRow(items.map { it.first })
 
     private fun type(text: String) {
         currentInputConnection?.commitText(text, 1)
